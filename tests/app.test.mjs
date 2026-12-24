@@ -84,6 +84,26 @@ try {
     await go('journal'); await see('Tired'); await see('Yesterday'); await page.getByText('Yesterday').click(); await page.locator('textarea').fill(''); await btn('Save').click(); await see('Write your thoughts');
     await btn('Next day').click(); await see('Tired');
   });
+  await step('advises, applies a choice and keeps the story', async () => {
+    await go('today'); await see('Drill: missed 5 times in a row'); await page.getByRole('link', { name: 'Look at your options' }).click();
+    await page.getByLabel('Add a smaller version').count().then(n => assert.equal(n, 0)); await page.getByLabel(/Aim for 4 times a week/).check(); await page.getByLabel('What changed?').fill('Busy <b>month</b>'); await btn('Confirm').click();
+    await see('0 of 4 this week').catch(() => see('1 of 4 this week')); assert.equal(await page.getByText('Drill: missed').count(), 0);
+    await go('goals'); await page.getByText('Voice <b>work</b>').click(); await see('Drill: every day to 4 times a week'); await see('Busy <b>month</b>');
+  });
+  await step('records edits and reorders values', async () => {
+    await btn('Edit goal').click(); await page.getByLabel('Purpose').fill('Speak for a living'); await page.getByLabel('Impact').check(); await page.getByLabel('Protected').check(); await submit(); await saved(); await see('Purpose: none to Speak for a living'); await see('Protected');
+    await go('settings'); await btn('Move Impact up').click(); await see('1. Impact'); await see('2. Health');
+  });
+  await step('prepares text for Claude without the journal by default', async () => {
+    await go('ask'); const box = page.locator('[name=preview]'); assert.match(await box.inputValue(), /Speak for a living/); assert.ok(!(await box.inputValue()).includes('kept going'));
+    await page.locator('[name=question]').fill('Is it time to stop?'); assert.match(await box.inputValue(), /Is it time to stop/); await page.locator('[name=weeks]').selectOption('2'); assert.match(await box.inputValue(), /kept going/);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']); await btn('Copy text').click(); assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await box.inputValue());
+    await page.locator('[name=weeks]').selectOption('0');
+  });
+  await step('asks each quarter whether a goal still matters', async () => {
+    await at('2027-03-31'); await go('review/quarter/2027-01-01'); await page.locator('[name^=matter]').selectOption('More than before'); await btn('Save review').click(); await page.getByText('Update these goals?').waitFor(); await submit(); await saved();
+    await go('goals'); await page.getByText('Voice <b>work</b>').click(); await see('Matters: more than before'); await see('Priority: none to 1'); await at('2027-01-10'); await go('today');
+  });
   let file;
   await step('backs up and restores identical data and photos', async () => {
     await go('settings'); const [d] = await Promise.all([page.waitForEvent('download'), btn('Make a backup').click()]); file = await readFile(await d.path()); await page.getByText('Backup sent').waitFor();
@@ -114,7 +134,7 @@ try {
     const c = await browser.newContext(), p = await c.newPage(); p.on('dialog', d => d.accept()); await p.goto(url + 'README.md');
     await p.evaluate(() => new Promise(ok => { const r = indexedDB.open('goal-tracker', 1); r.onupgradeneeded = () => { for (const s of ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings', 'photos']) r.result.createObjectStore(s, { keyPath: 'id' }); r.transaction.objectStore('settings').put({ id: 'main', firstDate: '2027-01-01', hours: 17, lastBackup: null }); }; r.onsuccess = () => { r.result.close(); ok(); }; }));
     await p.goto(url + '#settings'); assert.equal(await p.locator('[name=hours]').inputValue(), '17');
-    const old = file.toString().trim().split('\n').filter(l => !l.includes('"store":"journal"')); old[0] = old[0].replace('"version":2', '"version":1'); old[old.length - 1] = JSON.stringify({ end: old.length - 2 });
+    const old = file.toString().trim().split('\n').filter(l => !/"store":"(journal|decisions)"/.test(l)); old[0] = old[0].replace('"version":3', '"version":1'); old[old.length - 1] = JSON.stringify({ end: old.length - 2 });
     await p.locator('#restore').setInputFiles({ name: 'v1.txt', mimeType: 'text/plain', buffer: Buffer.from(old.join('\n')) }); await p.getByText('Loaded 1 goals').waitFor(); await c.close();
   });
   await step('fits narrow phones in light and dark', async () => {

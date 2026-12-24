@@ -77,7 +77,7 @@ test('reviews fall due on the last day and clear when saved', () => {
 });
 test('summary lists work done and missed', () => {
   const tasks = [{ id: 'a', goalId: 'g', name: 'A', due: '2027-01-05', done: '2027-01-06' }, { id: 'b', goalId: 'g', name: 'B', due: '2027-01-05', done: null }];
-  const [s] = L.summarize({ goals: [goal], habits: [], targets: [vo], tasks, entries: [add('2027-01-05', 2)] }, '2027-01-04', '2027-01-10', '2027-01-10');
+  const [s] = L.summarize({ goals: [goal], habits: [], targets: [vo], tasks, decisions: [], entries: [add('2027-01-05', 2)] }, '2027-01-04', '2027-01-10', '2027-01-10');
   assert.deepEqual([s.done, s.missed, s.targets[0].added], [['A'], ['B'], 2]);
 });
 test('record checks reject damaged data', () => {
@@ -85,4 +85,12 @@ test('record checks reject damaged data', () => {
   assert.equal(L.checkRecord('goals', { ...goal, log: [] }), false);
   assert.equal(L.checkRecord('entries', { ...add('2027-01-05', 2), amount: 'x' }), false);
   assert.equal(L.checkRecord('toString', { id: 'x' }), false);
+});
+test('changing a schedule does not rewrite earlier weeks', () => {
+  const four = habit({ freq: 'week', count: 4 }), two = L.revise(four, { count: 2 }, '2027-01-18');
+  assert.deepEqual(L.habitStats(two, goal, did('2027-01-05'), '2027-01-04', '2027-01-24', '2027-01-24'), { expected: 10, done: 1, missed: 9, fallback: 0 });
+  assert.ok(L.checkRecord('habits', two)); assert.equal(L.revise(two, { count: 3 }, '2027-01-18').past.length, 1);
+  // Daily until Wednesday, then weekly: Monday and Tuesday are judged daily, the part-week is not, the next week is.
+  const mixed = L.revise(habit(), { freq: 'week', count: 3 }, '2027-01-06');
+  assert.deepEqual(L.habitStats(mixed, goal, did('2027-01-04', '2027-01-07'), '2027-01-04', '2027-01-17', '2027-01-17'), { expected: 5, done: 2, missed: 4, fallback: 0 });
 });

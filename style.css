@@ -56,8 +56,8 @@ nav{position:fixed;inset:auto 0 0;display:flex;gap:4px;justify-content:center;ba
 nav a,nav button{flex:1;max-width:150px;min-height:48px;display:grid;place-items:center;border:0;border-radius:10px;text-decoration:none;color:var(--soft);background:none}
 nav a[aria-current]{color:var(--accent);font-weight:700;background:var(--bg)}
 nav button{color:var(--on);background:var(--accent);font-weight:600}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:480px;margin:auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:8px 8px 8px 16px;display:flex;align-items:center;justify-content:space-between;min-height:52px;z-index:2}
-#toast button{background:none;border:0;color:inherit;text-decoration:underline}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:480px;margin:auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:8px 8px 8px 16px;display:flex;align-items:center;justify-content:space-between;min-height:52px;z-index:2;pointer-events:none}
+#toast button{pointer-events:auto;background:none;border:0;color:inherit;text-decoration:underline}
 dialog{width:min(560px,100%);max-width:100%;max-height:92dvh;margin:auto auto 0;border:0;border-radius:18px 18px 0 0;background:var(--card);color:var(--ink);padding:20px 16px calc(16px + env(safe-area-inset-bottom));overflow:auto}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:1.25rem}
@@ -78,3 +78,8 @@ header button{flex:none}
 .sr{position:absolute;width:1px;height:1px;min-height:0;opacity:0;padding:0}
 .sr:focus-visible+label{outline:3px solid var(--accent);outline-offset:2px}
 textarea.tall{min-height:45dvh}
+input[type=radio]{width:22px;height:22px;min-height:0;flex:none;accent-color:var(--accent)}
+.extra{margin:0 0 8px 32px}
+fieldset .check{margin:0}
+.check+.extra{display:none}
+.check:has(:checked)+.extra{display:block}

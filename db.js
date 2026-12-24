@@ -1,7 +1,7 @@
 import { checkRecord, localToday } from './logic.js';
 
-export const STORES = ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings', 'journal'];
-const VERSION = 2; // 2 added the journal; version 1 files still load
+export const STORES = ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings', 'journal', 'decisions'];
+const VERSION = 3; // 2 added the journal, 3 added decisions; earlier files still load
 const done = tx => new Promise((ok, fail) => {
   tx.oncomplete = () => ok();
   tx.onabort = tx.onerror = () => fail(tx.error ?? new Error('Storage failed'));
@@ -89,7 +89,7 @@ export async function readBackup(file) {
     }
   } catch { throw bad; }
   const has = (store, id) => seen.has(`${store}/${id}`);
-  const linked = [...data.habits, ...data.targets, ...data.tasks, ...data.entries].every(x => has('goals', x.goalId))
+  const linked = [...data.habits, ...data.targets, ...data.tasks, ...data.entries, ...data.decisions].every(x => has('goals', x.goalId))
     && data.entries.every(e => (e.kind === 'note' || has(e.kind + 's', e.refId)) && e.photos.every(p => photos.has(p)));
   if (!head || end !== count || !linked || data.settings.length !== 1) throw bad;
   return { date: head.date, data, photos };

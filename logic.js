@@ -3,6 +3,7 @@ export const CERTAINTY = ['Confirmed', 'Proposed', 'Unresolved'];
 export const TYPES = ['Goal', 'Project', 'Skill'];
 export const FREQS = ['daily', 'days', 'week', 'month'];
 export const REVIEW_TYPES = ['week', 'month', 'quarter', 'year'];
+export const VALUES = ['Health', 'Impact', 'Influence', 'Freedom', 'Wealth'];
 export const isActive = status => status === 'Active' || status === 'In progress';
 
 // Dates are YYYY-MM-DD strings; arithmetic is done in UTC so clock changes cannot shift a day.
@@ -40,23 +41,29 @@ export const habitDue = (h, d) => running(h, d) && (h.freq !== 'days' || h.days.
 
 const within = (entries, from, to) => entries.filter(e => e.date >= from && e.date <= to);
 
+// Changes a habit's schedule from day d on, keeping the old one so earlier weeks are still judged by it.
+export const revise = (h, next, d) => ({ ...h, ...next, changed: d,
+  past: h.changed === d ? h.past ?? [] : [...(h.past ?? []), { until: d, freq: h.freq, days: h.days, count: h.count }] });
+const scheduleOn = (h, d) => { const old = h.past?.find(p => d < p.until); return old ? { ...h, ...old } : h; };
+
 export function habitStats(h, goal, entries, from, to, today) {
   const mine = entries.filter(e => e.kind === 'habit' && e.refId === h.id);
-  const type = habitPeriod(h);
   let expected = 0, missed = 0, done = 0, fallback = 0;
   // A week or month belongs to the review its last day falls in, so none is counted twice.
   for (let d = from; d <= to;) {
-    const [a, b] = period(type, d);
+    const type = habitPeriod(scheduleOn(h, d)), [a, b] = period(type, d);
     if (b > to) break;
-    const got = within(mine, a, b);
+    // A week changed part-way is judged by its newer number. If the kind of schedule changed, the part-week is not judged.
+    const v = scheduleOn(h, b), start = d === from ? a : d, whole = start === a && habitPeriod(v) === type;
+    const got = within(mine, start, b);
     const n = type === 'day' ? Math.min(1, got.length) : got.length;
     done += n;
     fallback += got.filter(e => e.fallback).length;
     const counts = type === 'day'
-      ? b <= today && habitDue(h, a) && activeOn(goal, a)
-      : running(h, a) && running(h, b) && activeOn(goal, a);
+      ? b <= today && habitDue(v, a) && activeOn(goal, a)
+      : whole && running(v, a) && running(v, b) && activeOn(goal, a);
     if (counts) {
-      const need = type === 'day' ? 1 : h.count;
+      const need = type === 'day' ? 1 : v.count;
       expected += need;
       // While a review period is still running, today and unfinished weeks are not missed yet.
       if (b < today || to <= today) missed += Math.max(0, need - n);
@@ -110,9 +117,11 @@ const CHECKS = {
   goals: v => text(v.name) && TYPES.includes(v.type) && CERTAINTY.includes(v.certainty) && STATUSES.includes(v.status) && optDate(v.start) && optDate(v.end)
     && (v.hours == null || (Number.isFinite(v.hours) && v.hours >= 0))
     && Array.isArray(v.log) && v.log.length > 0 && v.log.every(x => isDate(x?.date) && STATUSES.includes(x.status))
+    && (v.values == null || (Array.isArray(v.values) && v.values.every(x => VALUES.includes(x))))
     && Array.isArray(v.triggers) && v.triggers.every(x => text(x?.text)),
-  habits: v => text(v.name) && text(v.goalId) && FREQS.includes(v.freq) && CERTAINTY.includes(v.certainty) && isDate(v.start) && optDate(v.end)
-    && Array.isArray(v.days) && v.days.every(n => n >= 0 && n <= 6) && Number.isInteger(v.count) && v.count > 0,
+  habits: v => text(v.name) && text(v.goalId) && FREQS.includes(v.freq) && CERTAINTY.includes(v.certainty) && isDate(v.start) && optDate(v.end) && optDate(v.changed)
+    && Array.isArray(v.days) && v.days.every(n => n >= 0 && n <= 6) && Number.isInteger(v.count) && v.count > 0
+    && (v.past == null || (Array.isArray(v.past) && v.past.every(p => isDate(p?.until) && FREQS.includes(p.freq) && Array.isArray(p.days) && Number.isInteger(p.count) && p.count > 0))),
   targets: v => text(v.name) && text(v.goalId) && CERTAINTY.includes(v.certainty) && checkTarget(v) === ''
     && Array.isArray(v.history) && v.history.every(x => isDate(x?.date) && Number.isFinite(x.amount) && isDate(x.end)),
   tasks: v => text(v.name) && text(v.goalId) && optDate(v.due) && optDate(v.done),
@@ -120,7 +129,9 @@ const CHECKS = {
     && (v.kind === 'note' || text(v.refId)) && (v.kind !== 'target' || Number.isFinite(v.amount)),
   reviews: v => REVIEW_TYPES.includes(v.type) && isDate(v.from) && isDate(v.to) && isDate(v.date)
     && !!v.answers && typeof v.answers === 'object' && Array.isArray(v.summary) && v.summary.every(g => text(g?.name) && ['habits', 'targets', 'done', 'missed', 'changes'].every(k => Array.isArray(g[k]))),
-  settings: v => v.id === 'main' && isDate(v.firstDate) && Number.isFinite(v.hours) && optDate(v.lastBackup),
+  settings: v => v.id === 'main' && isDate(v.firstDate) && Number.isFinite(v.hours) && optDate(v.lastBackup)
+    && (v.values == null || (Array.isArray(v.values) && v.values.length === VALUES.length && VALUES.every(x => v.values.includes(x)))),
+  decisions: v => text(v.goalId) && isDate(v.date) && ['key', 'kind', 'noticed', 'reason'].every(k => typeof v[k] === 'string') && text(v.choice) && Array.isArray(v.changes) && v.changes.every(x => typeof x === 'string'),
   journal: v => isDate(v.date) && v.id === v.date && text(v.text),
   photos: v => typeof v.data === 'string' && /^image\/(jpeg|png|webp)$/.test(v.type),
 };
@@ -153,10 +164,7 @@ export function summarize(data, from, to, today) {
     const done = tasks.filter(t => t.done && t.done >= from && t.done <= to).map(t => t.name);
     const missed = activeAtAll ? tasks.filter(t => t.due && t.due <= to && t.due < today && (!t.done || t.done > to)).map(t => t.name) : [];
     const notes = within(mine(data.entries), from, to).filter(e => e.kind === 'note').length;
-    const changes = [
-      ...goal.log.slice(1).filter(x => x.date >= from && x.date <= to).map(x => `Status changed to ${x.status}`),
-      ...mine(data.targets).flatMap(t => t.history.filter(x => x.date >= from && x.date <= to).map(x => `${t.name}: target was ${x.amount} by ${x.end}`)),
-    ];
+    const changes = within(mine(data.decisions), from, to).map(x => [x.choice, ...x.changes, x.reason && `Reason: ${x.reason}`].filter(Boolean).join('. '));
     return { name: goal.name, habits, targets, done, missed, notes, changes };
   }).filter(g => g.habits.length || g.targets.length || g.done.length || g.missed.length || g.notes || g.changes.length);
 }

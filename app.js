@@ -1,16 +1,18 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
+import * as A from './advice.js';
 
 const $ = s => document.querySelector(s);
 const main = $('#main'), dialog = $('#dialog'), toastEl = $('#toast');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const join = (list, fn) => list.map(fn).join('');
 const uid = () => crypto.randomUUID();
-let data, drawnOn, shownDay = null, form = null, toastTimer, urls = [];
+let data, drawnOn, shownDay = null, form = null, toastTimer, urls = [], dialogUrls = [];
 
 const today = () => L.localToday();
 const day = () => shownDay ?? today();
 const settings = () => data.settings[0];
+const values = () => settings().values ?? L.VALUES;
 const goalOf = x => data.goals.find(g => g.id === x.goalId);
 const find = (store, id) => data[store].find(x => x.id === id);
 const byName = (a, b) => a.name.localeCompare(b.name);
@@ -28,7 +30,7 @@ function toast(message, label, action) {
   toastEl.innerHTML = `<span>${esc(message)}</span>${label ? `<button>${esc(label)}</button>` : ''}`;
   if (label) toastEl.querySelector('button').onclick = () => { toastEl.hidden = true; action(); };
   toastEl.hidden = false;
-  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 7000);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, label ? 7000 : 4000);
 }
 
 // Saves first and only then updates the screen, so a failed save never looks saved.
@@ -47,6 +49,12 @@ async function save(changes) {
   return true;
 }
 const put = (store, value) => ({ store, put: value });
+const decide = (goalId, o) => put('decisions', { id: uid(), date: today(), goalId, key: '', kind: 'edit', noticed: '', choice: 'Changed', changes: [], reason: '', ...o });
+// Keeps a goal's story: lists what an edit changed, or nothing if it changed nothing that matters.
+const editNote = (goalId, before, pairs) => {
+  const changes = before ? pairs.filter(([, a, b]) => String(a ?? '') !== String(b ?? '')).map(([label, a, b]) => `${label}: ${a || 'none'} to ${b || 'none'}`) : [];
+  return changes.length ? [decide(goalId, { changes })] : [];
+};
 const removeEntry = e => [{ store: 'entries', del: e.id }, ...e.photos.map(del => ({ store: 'photos', del }))];
 
 // ---------- Screens ----------
@@ -86,8 +94,12 @@ function targetRow(t, d, monthly) {
     <button data-act="add" data-id="${esc(t.id)}" aria-label="Add to ${esc(t.name)}">${t.money ? 'Add' : '+1'}</button></div>`;
 }
 
+const adviceCard = x => `<div class="card"><h3>${esc(x.goal.name)}</h3><p>${esc(readable(x.text))}</p>${x.goal.purpose || x.goal.outcome ? `<p class="soft">Why it matters: ${esc(x.goal.purpose || x.goal.outcome)}</p>` : ''}
+  <div class="actions"><a class="btn" href="#advice/${esc(x.goal.id)}">Look at your options</a></div></div>`;
+const readable = text => text.replace(/\b\d{4}-\d\d-\d\d\b/g, d => (L.isDate(d) ? showDate(d, { day: 'numeric', month: 'short', year: 'numeric' }) : d));
+
 function todayScreen() {
-  const d = day(), isToday = d === today();
+  const d = day(), isToday = d === today(), advice = isToday ? A.advise(data, d) : [];
   const active = x => L.activeOn(goalOf(x), d);
   const habits = data.habits.filter(h => active(h) && L.habitDue(h, d)).map(h => habitRow(h, d)).sort((a, b) => a.met - b.met || a.quota - b.quota);
   const tasks = data.tasks.filter(t => t.done === d || (active(t) && !t.done && t.due && t.due <= d)).sort((a, b) => !!a.done - !!b.done || (a.due || '').localeCompare(b.due || ''));
@@ -99,6 +111,7 @@ function todayScreen() {
     <div class="days"><button data-act="day" data-by="-1" aria-label="Previous day">‹</button><span>${showDate(d)}</span>
     <button data-act="day" data-by="1" aria-label="Next day" ${isToday ? 'disabled' : ''}>›</button></div>
     ${isToday ? join(L.dueReviews(d, data.reviews, settings().firstDate), r => `<a class="btn main-btn" href="#review/${r.type}/${r.from}">${reviewTitle(r)} is ready</a> `) : ''}
+    ${advice.length ? `<h2>Worth a look</h2>${join(advice.slice(0, 3), adviceCard)}${advice.length > 3 ? `<p class="soft">${advice.length - 3} more in your weekly review.</p>` : ''}` : ''}
     ${section('Habits', join(habits, h => h.html))}${section('Tasks', join(tasks, t => taskRow(t)))}${section('Targets', join(targets, t => targetRow(t, d, true)))}
     ${section('Journal', journalRow(d))}
     ${habits.length || tasks.length || targets.length ? '' : `<p class="card">Nothing due${isToday ? ' today' : ' on this day'}.${next ? ` Your habits start on ${showDate(next)}.` : ''}</p>`}
@@ -137,7 +150,8 @@ function goalsScreen() {
 }
 
 const ready = g => !L.isActive(g.status) && !['Completed', 'Cancelled'].includes(g.status) && g.triggers.length > 0 && g.triggers.every(t => t.done);
-const habitText = h => ({ daily: 'Every day', days: h.days.map(n => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][n]).join(', ') }[h.freq] ?? `${h.count} time${h.count === 1 ? '' : 's'} a ${h.freq}`)
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const habitText = h => ({ daily: 'Every day', days: h.days.map(n => WEEKDAYS[n]).join(', ') }[h.freq] ?? `${h.count} time${h.count === 1 ? '' : 's'} a ${h.freq}`)
   + (h.start > today() ? `, from ${showDate(h.start)}` : '') + (h.end ? `, until ${showDate(h.end)}` : '');
 
 function goalScreen(id) {
@@ -145,12 +159,14 @@ function goalScreen(id) {
   if (!g) return missing;
   const mine = s => data[s].filter(x => x.goalId === id);
   const head = (title, store) => `<h2>${title}<button data-act="new" data-store="${store}" data-goal="${esc(id)}" aria-label="Add to ${title}">Add</button></h2>`;
-  const facts = [['Purpose', g.purpose], ['Desired outcome', g.outcome], ['Dates', [g.start && showDate(g.start), g.end && showDate(g.end)].filter(Boolean).join(' to ')], ['Priority', g.priority], ['Hours a week', g.hours], ['Money needed', g.money],
+  const facts = [['Purpose', g.purpose], ['Desired outcome', g.outcome], ['Dates', [g.start && showDate(g.start), g.end && showDate(g.end)].filter(Boolean).join(' to ')], ['Serves', g.values?.join(', ')], ['Priority', g.priority], ['Hours a week', g.hours], ['Money needed', g.money],
     ['Depends on', g.dependencies], ['Notes', g.notes]].filter(f => f[1] != null && f[1] !== '');
   const habits = mine('habits'), targets = mine('targets'), tasks = mine('tasks').sort((a, b) => !!a.done - !!b.done || (a.due || '9').localeCompare(b.due || '9'));
   const notes = mine('entries').filter(e => e.kind === 'note').sort((a, b) => b.date.localeCompare(a.date));
+  const story = mine('decisions').reverse().sort((a, b) => b.date.localeCompare(a.date)), issue = A.advise(data, today()).find(x => x.goal.id === id);
   return `<header><a class="btn" href="#goals">‹ Goals</a><button data-act="edit" data-store="goals" data-id="${esc(id)}">Edit goal</button></header>
-    <h1>${esc(g.name)}</h1><p><span class="tag">${esc(g.status)}</span> <span class="tag">${esc(g.type)}</span> ${tag(g.certainty)}</p>
+    <h1>${esc(g.name)}</h1><p><span class="tag">${esc(g.status)}</span> <span class="tag">${esc(g.type)}</span> ${tag(g.certainty)} ${g.protected ? '<span class="tag">Protected</span>' : ''}</p>
+    ${issue ? adviceCard(issue) : ''}
     ${ready(g) ? '<div class="card">Every condition is met, so this goal is ready.<div class="actions"><button class="main-btn" data-act="activate" data-id="' + esc(id) + '">Make it active</button></div></div>' : ''}
     ${g.constraints ? `<div class="card"><h3>Constraints</h3><p class="pre">${esc(g.constraints)}</p></div>` : ''}
     ${facts.length ? `<details data-key="about"><summary>About this goal</summary><dl class="card">${join(facts, f => `<dt>${f[0]}</dt><dd>${esc(f[1])}</dd>`)}</dl></details>` : ''}
@@ -158,7 +174,58 @@ function goalScreen(id) {
     ${head('Habits', 'habits')}${habits.length ? `<div class="list">${join(habits, h => `<button class="row" data-act="edit" data-store="habits" data-id="${esc(h.id)}">${esc(h.name)} ${tag(h.certainty)}<small>${esc(habitText(h))}</small></button>`)}</div>` : '<p class="soft">No habits.</p>'}
     ${head('Targets', 'targets')}${targets.length ? `<div class="list">${join(targets, t => targetRow(t, today()))}</div>` : '<p class="soft">No targets.</p>'}
     ${head('Tasks', 'tasks')}${tasks.length ? `<div class="list">${join(tasks, t => taskRow(t, true))}</div>` : '<p class="soft">No tasks.</p>'}
-    ${head('Notes', 'notes')}${notes.length ? `<div class="list">${join(notes, entryRow)}</div>` : '<p class="soft">No notes. Use these for things a number cannot show, such as how a skill is coming on.</p>'}`;
+    ${head('Notes', 'notes')}${notes.length ? `<div class="list">${join(notes, entryRow)}</div>` : '<p class="soft">No notes. Use these for things a number cannot show, such as how a skill is coming on.</p>'}
+    <h2>Story so far</h2>${story.length ? `<div class="list">${join(story, storyRow)}</div>` : '<p class="soft">Changes to this goal, and your reasons, will show here.</p>'}
+    <div class="actions"><a class="btn" href="#ask/${esc(id)}">Ask Claude about this goal</a></div>`;
+}
+
+const storyRow = x => `<div class="row"><div class="grow"><small>${showDate(x.date)}</small>${esc(x.choice)}${join(x.changes, c => `<div class="pre">${esc(readable(c))}</div>`)}${x.noticed ? `<small>Noticed: ${esc(readable(x.noticed))}</small>` : ''}${x.reason ? `<div class="pre soft">Why: ${esc(x.reason)}</div>` : ''}</div></div>`;
+
+const COMMON = [{ id: 'focus', label: 'Change the focus: edit the goal, its habits or milestones', choice: 'Change the focus' }, { id: 'pause', label: 'Pause it and keep its history', choice: 'Pause it', status: 'Paused' },
+  { id: 'cancel', label: 'It is no longer needed', choice: 'No longer needed', status: 'Cancelled' }, { id: 'keep', label: 'Keep it as it is, and ask again in 2 weeks if needed', choice: 'Keep it as it is' }];
+const issueFor = id => A.advise(data, today()).find(x => x.goal.id === id);
+
+function adviceScreen(id) {
+  const g = find('goals', id), x = g && issueFor(id);
+  if (!x) return `<h1>Nothing to decide</h1><p>This has been dealt with. <a href="#today">Back to Today</a></p>`;
+  return `<header><a class="btn" href="#today">‹ Today</a><a class="btn" href="#ask/${esc(id)}">Ask Claude</a></header><h1>${esc(g.name)}</h1><p>${esc(readable(x.text))}</p>
+    <dl class="card">${join([['Purpose', g.purpose], ['Outcome', g.outcome], ['Constraints', g.constraints]].filter(f => f[1]), f => `<dt>${f[0]}</dt><dd>${esc(f[1])}</dd>`) || '<dt>Purpose</dt><dd>Not written yet. Adding it to the goal makes these decisions easier.</dd>'}</dl>
+    <form data-advice="${esc(id)}" data-key="${esc(x.key)}"><fieldset><legend>What do you want to do?</legend>${join([...x.options, ...COMMON], o => `<label class="check"><input type="radio" name="choice" value="${o.id}" required><span>${esc(readable(o.label))}</span></label>${o.input ? `<label class="extra"><span>${esc(o.input)}</span><input name="extra" placeholder="Such as 10 minutes"></label>` : ''}`)}</fieldset>
+    <label><span>What changed? (optional)</span><textarea name="reason"></textarea></label><p class="error" role="alert"></p><button class="main-btn">Confirm</button></form>`;
+}
+
+async function confirmAdvice(el) {
+  const id = el.dataset.advice, g = find('goals', id), x = issueFor(id), error = el.querySelector('.error');
+  error.textContent = '';
+  if (!x || x.key !== el.dataset.key) { render(); return toast('This has changed. Look at the options again.'); }
+  let o = [...x.options, ...COMMON].find(i => i.id === el.choice.value);
+  if (o.input) {
+    const typed = el.extra.value.trim();
+    if (!typed) { error.textContent = 'Write the smaller version first.'; return el.extra.focus(); }
+    o = { ...o, ...o.withInput(typed) };
+  }
+  const puts = o.status ? statusPuts(g, o.status) : o.puts ?? [], change = o.status ? `Status: ${g.status} to ${o.status}` : o.change;
+  const note = decide(id, { key: x.key, kind: x.kind, noticed: x.text, choice: o.choice, changes: change ? [change] : [], reason: el.reason.value.trim() });
+  if (!await save([...puts, note])) return;
+  location.hash = o.id === 'focus' ? '#goal/' + id : '#today';
+  toast(o.id === 'focus' ? 'Saved. Now edit the goal, its habits or its milestones.' : 'Decision saved.');
+}
+
+let ask = { question: '', weeks: 0 };
+function askScreen(id) {
+  if (id && !find('goals', id)) return missing;
+  return `<header><a class="btn" href="${id ? '#goal/' + esc(id) : '#review'}">‹ Back</a></header><h1>Ask Claude</h1><p class="soft">Nothing leaves your phone until you share or copy it. Photos and receipts are never included.</p>
+    <form data-ask><label><span>About</span><select name="goalId"><option value="">All my goals</option>${join([...data.goals].sort(byName), g => `<option value="${esc(g.id)}" ${g.id === id ? 'selected' : ''}>${esc(g.name)}</option>`)}</select></label>
+    <label><span>Your question</span><textarea name="question" placeholder="What should I change, and why?">${esc(ask.question)}</textarea></label>
+    <label><span>Journal entries</span><select name="weeks">${join([[0, 'Leave them out'], [2, 'Include the last 2 weeks'], [4, 'Include the last 4 weeks']], ([v, l]) => `<option value="${v}" ${v === ask.weeks ? 'selected' : ''}>${l}</option>`)}</select></label>
+    <label><span>Exactly what will be shared</span><textarea class="tall" name="preview" readonly></textarea></label>
+    <div class="actions">${navigator.share ? '<button type="button" class="main-btn" data-act="share">Share to Claude</button>' : ''}<button type="button" data-act="copy">Copy text</button></div></form>`;
+}
+function syncAsk() {
+  const f = main.querySelector('form[data-ask]');
+  if (!f) return;
+  ask = { question: f.question.value, weeks: +f.weeks.value };
+  f.preview.value = A.askText(data, today(), { goalId: f.goalId.value, ...ask });
 }
 
 function entryRow(e) {
@@ -192,10 +259,27 @@ function reviewList() {
   const now = L.REVIEW_TYPES.map(type => { const [from, to] = L.period(type, today()); return { type, from, to }; }).filter(r => !due.some(x => x.type === r.type && x.from === r.from));
   const saved = [...data.reviews].sort((a, b) => b.to.localeCompare(a.to));
   return `<header><h1>Review</h1></header>${due.length ? `<h2>Ready to do</h2><div class="list">${join(due, reviewRow)}</div>` : ''}
-    <h2>So far</h2><div class="list">${join(now, reviewRow)}</div>${saved.length ? `<h2>Saved</h2><div class="list">${join(saved, reviewRow)}</div>` : ''}`;
+    <h2>So far</h2><div class="list">${join(now, reviewRow)}</div>${saved.length ? `<h2>Saved</h2><div class="list">${join(saved, reviewRow)}</div>` : ''}
+    <div class="actions"><a class="btn" href="#ask">Ask Claude about your goals</a></div>`;
 }
 
 const QUESTIONS = { why: 'Why did progress change?', blocked: 'What is blocked?', change: 'What needs to change?', carry: 'What should carry forward?' };
+const stillMatters = () => data.goals.filter(g => L.isActive(g.status) || ['Paused', 'Waiting on dependency'].includes(g.status)).sort(byName);
+const MATTERS = {
+  'More than before': g => ({ priority: Math.max(1, (g.priority || 2) - 1) }),
+  'The same': () => null,
+  'Less than before': g => ({ priority: (g.priority || Math.max(0, ...data.goals.map(x => x.priority || 0))) + 1 }),
+  'No longer': () => ({ status: 'Cancelled' }),
+};
+// Offers the changes a quarterly answer implies; each one can be unticked.
+function offerChanges(answers, before = {}) {
+  const list = stillMatters().map(g => ({ g, answer: answers['matter:' + g.id], next: answers['matter:' + g.id] !== before['matter:' + g.id] && MATTERS[answers['matter:' + g.id]]?.(g) })).filter(x => x.next);
+  const what = ({ g, next }) => (next.status ? `Status: ${g.status} to ${next.status}` : `Priority: ${g.priority || 'none'} to ${next.priority}`);
+  if (!list.length) return false;
+  openForm({ title: 'Update these goals?', value: Object.fromEntries(list.map(x => [x.g.id, true])), fields: [...list.map(x => ({ name: x.g.id, label: esc(`${x.g.name}. ${what(x)}`), type: 'check' })), { name: 'reason', label: 'What changed?', type: 'textarea' }],
+    save: v => list.filter(x => v[x.g.id]).flatMap(x => [...(x.next.status ? statusPuts(x.g, x.next.status) : [put('goals', { ...x.g, ...x.next })]), decide(x.g.id, { kind: 'quarter', choice: `Matters: ${x.answer.toLowerCase()}`, changes: [what(x)], reason: v.reason })]) });
+  return true;
+}
 const draftKey = id => 'goal-tracker-draft:' + id;
 // Once saved after its period ends, a review keeps its figures unless you ask to update them.
 const frozen = saved => saved && saved.date >= saved.to;
@@ -207,7 +291,8 @@ function reviewScreen(type, from) {
   const last = find('reviews', L.reviewId(type, L.period(type, L.addDays(from, -1))[0]));
   const answers = JSON.parse(localStorage.getItem(draftKey(id)) || 'null') ?? saved?.answers ?? {};
   const list = (title, items, warn) => (items.length ? `<p class="${warn ? 'warn' : 'soft'}">${title}</p><ul>${join(items, i => `<li>${esc(i)}</li>`)}</ul>` : '');
-  const summary = figures(r, saved);
+  const summary = figures(r, saved), current = today() >= from && today() <= L.addDays(r.to, 7), advice = type === 'week' && current ? A.advise(data, today()) : [];
+  const asked = type === 'quarter' && current ? stillMatters() : [];
   return `<header><a class="btn" href="#review">‹ Reviews</a></header><h1>${reviewTitle(r)}</h1><p class="soft">${range(r)}</p>
     ${last?.answers.carry ? `<div class="card"><h3>Carried from last time</h3><p class="pre">${esc(last.answers.carry)}</p></div>` : ''}
     ${join(summary, g => `<section class="card"><h3>${esc(g.name)}</h3>
@@ -216,7 +301,8 @@ function reviewScreen(type, from) {
       ${list('Changed', g.changes)}
       ${g.habits.some(h => h.done || h.missed) || g.targets.some(t => t.added || t.behind > 0) || g.done.length || g.missed.length || g.notes || g.changes.length ? '' : '<p class="soft">Nothing logged yet.</p>'}</section>`) || '<p class="card">Nothing recorded for this period.</p>'}
     ${frozen(saved) ? `<p class="soft">Figures as of ${showDate(saved.date)}.</p><button data-act="refigure" data-id="${id}">Update figures</button>` : ''}
-    <form data-review="${id}" data-draft="${id}">${join(Object.entries(QUESTIONS), ([k, q]) => `<label><span>${q}</span><textarea name="${k}">${esc(answers[k])}</textarea></label>`)}
+    ${advice.length ? `<h2>Worth a look</h2>${join(advice, adviceCard)}` : ''}
+    <form data-review="${id}" data-draft="${id}">${asked.length ? `<h2>Does this still matter?</h2>${join(asked, g => `<label><span>${esc(g.name)}</span><select name="matter:${esc(g.id)}">${join(['', ...Object.keys(MATTERS)], m => `<option value="${m}" ${answers['matter:' + g.id] === m ? 'selected' : ''}>${m || 'Not answered'}</option>`)}</select></label>`)}` : ''}${join(Object.entries(QUESTIONS), ([k, q]) => `<label><span>${q}</span><textarea name="${k}">${esc(answers[k])}</textarea></label>`)}
     <button class="main-btn">${saved ? 'Save changes' : 'Save review'}</button></form>`;
 }
 
@@ -226,7 +312,9 @@ const settingsScreen = () => `<header><a class="btn" href="#today">‹ Today</a>
   <p class="soft">The file goes to your Downloads. Copy it somewhere off this phone, such as Google Drive. It is not encrypted, so keep it private.</p>
   <div class="actions"><button class="main-btn" data-act="backup">Make a backup</button><input id="restore" class="sr" type="file" data-act="restore"><label class="btn" for="restore">Restore a file</label></div>
   <p class="soft">${protectedStorage ? 'Chrome is protecting this app\'s storage.' : 'Chrome has not promised to keep this app\'s storage, so back up often.'}</p></div>
-  <h2>Hours</h2><form class="card" data-hours><label><span>Hours available each week</span><input name="hours" type="number" min="0" max="168" step="any" required value="${settings().hours}"></label><button>Save hours</button></form>`;
+  <h2>Hours</h2><form class="card" data-hours><label><span>Hours available each week</span><input name="hours" type="number" min="0" max="168" step="any" required value="${settings().hours}"></label><button>Save hours</button></form>
+  <h2>What matters most</h2><p class="soft">When you have taken on too much, goals serving the lower ones are suggested for easing off first. Protected goals never are.</p>
+  <div class="list">${join(values(), (v, i) => `<div class="row"><span class="grow">${i + 1}. ${v}</span><button data-act="rank" data-id="${v}" data-by="-1" aria-label="Move ${v} up" ${i ? '' : 'disabled'}>↑</button><button data-act="rank" data-id="${v}" data-by="1" aria-label="Move ${v} down" ${i < values().length - 1 ? '' : 'disabled'}>↓</button></div>`)}</div>`;
 
 const welcome = `<h1>Your goals, offline</h1><p>Everything you add stays on this phone.</p>
   <div class="card"><p>If you have a goals file or a backup, load it now.</p><div class="actions"><input id="restore" class="sr" type="file" data-act="restore"><label class="btn main-btn" for="restore">Load a file</label><button data-act="empty">Start empty</button></div></div>`;
@@ -237,11 +325,12 @@ function render() {
   const [page = 'today', a, b] = location.hash.slice(1).split('/');
   const focus = document.activeElement?.dataset ?? {}, open = [...main.querySelectorAll('details[open]')].map(x => x.dataset.key);
   $('nav').hidden = !settings();
-  main.innerHTML = !settings() ? welcome : ({ goals: goalsScreen, goal: () => goalScreen(a), target: () => targetScreen(a), journal: () => journalScreen(a), review: () => (a ? reviewScreen(a, b) : reviewList()), settings: settingsScreen }[page] ?? todayScreen)();
+  main.innerHTML = !settings() ? welcome : ({ goals: goalsScreen, goal: () => goalScreen(a), target: () => targetScreen(a), journal: () => journalScreen(a), advice: () => adviceScreen(a), ask: () => askScreen(a), review: () => (a ? reviewScreen(a, b) : reviewList()), settings: settingsScreen }[page] ?? todayScreen)();
   for (const x of main.querySelectorAll('details')) x.open = open.includes(x.dataset.key);
-  const tab = { goal: 'goals', target: 'goals', goals: 'goals', review: 'review', settings: '' }[page] ?? 'today';
+  const tab = { goal: 'goals', target: 'goals', goals: 'goals', review: 'review', ask: a ? 'goals' : 'review', settings: '' }[page] ?? 'today';
   for (const l of document.querySelectorAll('nav a')) l.hash === '#' + tab ? l.setAttribute('aria-current', 'page') : l.removeAttribute('aria-current');
   if (focus.act) [...main.querySelectorAll('[data-act]')].find(x => x.dataset.act === focus.act && x.dataset.id === focus.id && x.dataset.by === focus.by)?.focus({ preventScroll: true });
+  syncAsk();
   urls.forEach(URL.revokeObjectURL); urls = [];
   showPhotos(main);
 }
@@ -251,7 +340,7 @@ async function showPhotos(root) {
     const p = await DB.getPhoto(img.dataset.photo).catch(() => null);
     if (!p || !img.isConnected) continue;
     const url = URL.createObjectURL(p.blob);
-    if (root === main) urls.push(url); else img.onload = () => URL.revokeObjectURL(url);
+    (root === main ? urls : dialogUrls).push(url);
     img.src = url;
   }
 }
@@ -262,7 +351,7 @@ const opts = list => list.map(v => (Array.isArray(v) ? v : [v, v]));
 function fieldHtml(f, v) {
   const attrs = `name="${f.name}" ${f.required ? 'required' : ''}`;
   if (f.type === 'check') return `<label class="check"><input type="checkbox" name="${f.name}" ${v ? 'checked' : ''}><span>${f.label}</span></label>`;
-  if (f.type === 'weekdays') return `<fieldset data-field="days"><legend>${f.label}</legend><div class="weekdays">${join(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], (n, i) => `<label class="check"><input type="checkbox" name="days" value="${i}" ${v?.includes(i) ? 'checked' : ''}><span>${n}</span></label>`)}</div></fieldset>`;
+  if (f.type === 'checks') return `<fieldset data-field="${f.name}"><legend>${f.label}</legend><div class="weekdays">${join(opts(f.options), ([k, l]) => `<label class="check"><input type="checkbox" name="${f.name}" value="${esc(k)}" ${v?.includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`)}</div></fieldset>`;
   if (f.type === 'plan') return `<details class="field"><summary>Plan each month (optional)</summary><p class="soft">Blank months share what is left evenly.</p><div class="months" data-plan></div></details>`;
   if (f.type === 'photos') return `<div class="field">${v?.length ? `<fieldset><legend>Photos to keep</legend>${join(v, id => `<label class="check"><input type="checkbox" name="keep" value="${esc(id)}" checked><span class="photos"><img data-photo="${esc(id)}" alt="Saved photo" width="64" height="64"></span></label>`)}</fieldset>` : ''}<label><span>${f.label}</span><input type="file" name="files" accept="image/*" multiple></label></div>`;
   const input = f.type === 'select' ? `<select ${attrs}>${join(opts(f.options), ([k, l]) => `<option value="${esc(k)}" ${String(k) === String(v ?? '') ? 'selected' : ''}>${esc(l)}</option>`)}</select>`
@@ -305,7 +394,7 @@ function readForm(el) {
   const out = {};
   for (const f of form.fields) {
     const i = el[f.name];
-    if (f.type === 'weekdays') out.days = [...el.querySelectorAll('[name=days]:checked')].map(x => +x.value);
+    if (f.type === 'checks') out[f.name] = [...el.querySelectorAll(`[name="${f.name}"]:checked`)].map(x => x.value);
     else if (f.type === 'check') out[f.name] = i.checked;
     else if (f.type === 'photos') { out.keep = [...el.querySelectorAll('[name=keep]:checked')].map(x => x.value); out.files = [...el.files.files]; }
     else if (f.type === 'plan') {
@@ -340,31 +429,34 @@ const editors = {
     const text = (n, label) => ({ name: n, label, type: 'textarea' });
     openForm({ title: g ? 'Edit goal' : 'New goal', value: g ? { ...g, triggers: g.triggers.map(t => t.text).join('\n') } : { type: 'Goal', status: 'Planned', certainty: 'Confirmed' },
       fields: [name, { name: 'status', label: 'Status', type: 'select', required: true, options: L.STATUSES }, { name: 'type', label: 'Type', type: 'select', required: true, options: L.TYPES }, certainty,
-        { name: 'area', label: 'Area, such as Business or Fitness' }, text('purpose', 'Purpose'), text('outcome', 'Desired outcome'), { name: 'start', label: 'Start date', type: 'date' }, { name: 'end', label: 'Target date', type: 'date' },
+        { name: 'area', label: 'Area, such as Business or Fitness' }, { name: 'values', label: 'Values it serves', type: 'checks', options: values() }, { name: 'protected', label: 'Protected: never suggest cutting this', type: 'check' }, text('purpose', 'Purpose'), text('outcome', 'Desired outcome'), { name: 'start', label: 'Start date', type: 'date' }, { name: 'end', label: 'Target date', type: 'date' },
         { name: 'priority', label: 'Priority, 1 is highest', type: 'number', min: 1, step: 1 }, { name: 'hours', label: 'Hours a week', type: 'number', min: 0, max: 168 }, { name: 'money', label: 'Money needed' },
         text('constraints', 'Constraints'), text('dependencies', 'Depends on'), text('triggers', 'Activate when, one condition per line'), text('notes', 'Notes')],
       save(v) {
         if (v.start && v.end && v.end < v.start) throw new Error('The target date is before the start date.');
         const log = g?.log ?? [];
         const triggers = v.triggers.split('\n').map(s => s.trim()).filter(Boolean).map(text => ({ text, done: !!g?.triggers.find(t => t.text === text)?.done }));
-        return [put('goals', { ...g, ...v, id: g?.id ?? uid(), triggers, log: g?.status === v.status ? log : [...log, { date: today(), status: v.status }] })];
+        const id = g?.id ?? uid();
+        return [put('goals', { ...g, ...v, id, triggers, log: g?.status === v.status ? log : [...log, { date: today(), status: v.status }] }),
+          ...editNote(id, g, [['Purpose', g?.purpose, v.purpose], ['Desired outcome', g?.outcome, v.outcome], ['Status', g?.status, v.status], ['Priority', g?.priority, v.priority], ['Target date', g?.end, v.end], ['Values', g?.values?.join(', '), v.values.join(', ')], ['Protected', g?.protected ? 'yes' : 'no', v.protected ? 'yes' : 'no']])];
       },
       remove: g && (() => {
         const kids = ['habits', 'targets', 'tasks'].flatMap(s => data[s].filter(x => x.goalId === g.id).map(x => ({ store: s, del: x.id })));
-        return ['Delete this goal and everything logged under it? To keep its history, set the status to Cancelled instead.', [{ store: 'goals', del: g.id }, ...kids, ...data.entries.filter(e => e.goalId === g.id).flatMap(removeEntry)], '#goals'];
+        return ['Delete this goal and everything logged under it? To keep its history, set the status to Cancelled instead.', [{ store: 'goals', del: g.id }, ...kids, ...data.decisions.filter(x => x.goalId === g.id).map(x => ({ store: 'decisions', del: x.id })), ...data.entries.filter(e => e.goalId === g.id).flatMap(removeEntry)], '#goals'];
       }) });
   },
   habits(h, goalId) {
     openForm({ title: h ? 'Edit habit' : 'New habit', value: h ?? { goalId, freq: 'daily', count: 1, start: today(), certainty: 'Confirmed' },
       fields: [name, goalField(), { name: 'freq', label: 'How often', type: 'select', required: true, options: [['daily', 'Every day'], ['days', 'On chosen days'], ['week', 'A number of times a week'], ['month', 'A number of times a month']] },
-        { name: 'days', label: 'Days', type: 'weekdays' }, { name: 'count', label: 'How many times', type: 'number', min: 1, max: 100, step: 1, required: true }, { name: 'fallback', label: 'Fallback for hard days' },
+        { name: 'days', label: 'Days', type: 'checks', options: WEEKDAYS.map((n, i) => [i, n]) }, { name: 'count', label: 'How many times', type: 'number', min: 1, max: 100, step: 1, required: true }, { name: 'fallback', label: 'Fallback for hard days' },
         { name: 'start', label: 'Start date', type: 'date', required: true }, { name: 'end', label: 'Stop after', type: 'date' }, certainty],
       save(v) {
         if (v.freq === 'days' && !v.days.length) throw new Error('Choose at least one day.');
         if (v.end && v.end < v.start) throw new Error('The stop date is before the start date.');
         if (!(v.count >= 1)) v.count = 1;
-        const id = h?.id ?? uid();
-        return [put('habits', { ...h, ...v, id }), ...moved(id, h, v)];
+        v.days = v.days.map(Number);
+        const id = h?.id ?? uid(), note = editNote(v.goalId, h, [[h?.name, h && habitText(h), habitText(v)], [`${h?.name}, fallback`, h?.fallback, v.fallback]]);
+        return [put('habits', note.length ? L.revise(h, v, today()) : { ...h, ...v, id }), ...note, ...moved(id, h, v)];
       },
       remove: h && (() => ['Delete this habit and its history? To keep the history, set a "Stop after" date instead.', [{ store: 'habits', del: h.id }, ...data.entries.filter(e => e.refId === h.id).flatMap(removeEntry)]]) });
   },
@@ -376,7 +468,8 @@ const editors = {
         const problem = L.checkTarget(v);
         if (problem) throw new Error(problem);
         const id = t?.id ?? uid(), history = t?.history ?? [], changed = t && (t.amount !== v.amount || t.end !== v.end);
-        return [put('targets', { ...t, ...v, id, history: changed ? [...history, { date: today(), amount: t.amount, end: t.end }] : history }), ...moved(id, t, v)];
+        return [put('targets', { ...t, ...v, id, accepted: false, history: changed ? [...history, { date: today(), amount: t.amount, end: t.end, plan: t.plan }] : history }),
+          ...editNote(v.goalId, t, [[t?.name, t && `${withUnit(t, t.amount)} by ${t.end}`, `${withUnit(v, v.amount)} by ${v.end}`]]), ...moved(id, t, v)];
       },
       remove: t && (() => ['Delete this target and everything logged against it?', [{ store: 'targets', del: t.id }, ...data.entries.filter(e => e.refId === t.id).flatMap(removeEntry)], `#goal/${t.goalId}`]) });
   },
@@ -435,7 +528,7 @@ async function restore(file) {
 }
 
 const logHabit = (h, fallback) => save([put('entries', { id: uid(), kind: 'habit', refId: h.id, goalId: h.goalId, date: day(), fallback, photos: [] })]);
-const setStatus = (g, status) => save([put('goals', { ...g, status, log: [...g.log, { date: today(), status }] })]);
+const statusPuts = (g, status) => [put('goals', { ...g, status, log: [...g.log, { date: today(), status }] })];
 
 const actions = {
   day: el => { const d = L.addDays(day(), +el.dataset.by); shownDay = d >= today() ? null : d; render(); },
@@ -455,7 +548,15 @@ const actions = {
   addform: el => editors.entries(null, { kind: 'target', refId: el.dataset.id }),
   new: el => editors[el.dataset.store](null, el.dataset.goal),
   edit: el => editors[el.dataset.store](find(el.dataset.store, el.dataset.id)),
-  activate: el => setStatus(find('goals', el.dataset.id), 'Active'),
+  activate: el => { const g = find('goals', el.dataset.id); return save([...statusPuts(g, 'Active'), decide(g.id, { choice: 'Make it active', changes: [`Status: ${g.status} to Active`], reason: 'Every condition was met.' })]); },
+  rank: el => { const v = [...values()], i = v.indexOf(el.dataset.id); v.splice(i + +el.dataset.by, 0, ...v.splice(i, 1)); return save([put('settings', { ...settings(), values: v })]); },
+  async share() {
+    try { await navigator.share({ text: main.querySelector('[name=preview]').value }); } catch (e) { if (e.name !== 'AbortError') toast('Sharing did not work. Use Copy text instead.'); }
+  },
+  async copy() {
+    const box = main.querySelector('[name=preview]');
+    try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into Claude.'); } catch { box.focus(); box.select(); toast('Press and hold the selected text to copy it.'); }
+  },
   log: () => (data.goals.length ? openDialog('Log something', `<div class="list"><button class="row" data-act="logtarget" ${data.targets.length ? '' : 'disabled'}>Progress on a target<small>A number, or money with a receipt</small></button>
     <button class="row" data-act="new" data-store="notes">Note or photo<small>How something is going</small></button><button class="row" data-act="new" data-store="tasks">Task<small>Something to do</small></button></div><div class="actions"><button data-act="close">Cancel</button></div>`) : toast('Add a goal first.')),
   logtarget: () => editors.entries(null, { kind: 'target' }),
@@ -490,6 +591,7 @@ document.addEventListener('change', ev => {
 
 // Android may close the app while you write, so answers are kept as they are typed.
 document.addEventListener('input', ev => {
+  if (ev.target.closest('form[data-ask]')) syncAsk();
   const f = ev.target.closest('form[data-draft]');
   if (f) localStorage.setItem(draftKey(f.dataset.draft), JSON.stringify(Object.fromEntries(new FormData(f))));
 });
@@ -507,6 +609,8 @@ document.addEventListener('submit', async ev => {
       catch (e) { error.textContent = e.message; }
     } else if ('hours' in el.dataset) {
       if (await save([put('settings', { ...settings(), hours: +el.hours.value })])) toast('Saved.');
+    } else if (el.dataset.advice) {
+      await confirmAdvice(el);
     } else if (el.dataset.journal) {
       const date = el.dataset.journal, text = el.text.value.trim();
       if (!text && find('journal', date) && !confirm('Delete this journal entry?')) return;
@@ -520,7 +624,10 @@ document.addEventListener('submit', async ev => {
       const review = { id, ...r, date: frozen(saved) ? saved.date : today(), answers: Object.fromEntries(new FormData(el)), summary: figures(r, saved) };
       if (!await save([put('reviews', review)])) return;
       localStorage.removeItem(draftKey(id));
+      const moved = new Promise(ok => window.addEventListener('hashchange', ok, { once: true }));
       location.hash = '#review';
+      await moved; // changing page closes open forms, so open the next one afterwards
+      if (type === 'quarter' && offerChanges(review.answers, saved?.answers)) return;
       if (type === 'week') openDialog('Review saved', '<p>Make a backup now, so losing your phone does not mean losing your year.</p><div class="actions"><button class="main-btn" data-act="reviewbackup">Make a backup</button><button data-act="close">Not now</button></div>');
       else toast('Review saved.');
     }
@@ -528,7 +635,7 @@ document.addEventListener('submit', async ev => {
 });
 actions.reviewbackup = () => { dialog.close(); return backup(); };
 
-dialog.addEventListener('close', () => { form = null; dialog.innerHTML = ''; });
+dialog.addEventListener('close', () => { form = null; dialog.innerHTML = ''; dialogUrls.forEach(URL.revokeObjectURL); dialogUrls = []; });
 window.addEventListener('hashchange', () => { if (dialog.open && form) dialog.close(); render(); window.scrollTo(0, 0); main.focus({ preventScroll: true }); });
 // Picks up a new day, or changes made in another tab, when the app is reopened.
 document.addEventListener('visibilitychange', async () => {
