@@ -100,8 +100,24 @@ function todayScreen() {
     <button data-act="day" data-by="1" aria-label="Next day" ${isToday ? 'disabled' : ''}>›</button></div>
     ${isToday ? join(L.dueReviews(d, data.reviews, settings().firstDate), r => `<a class="btn main-btn" href="#review/${r.type}/${r.from}">${reviewTitle(r)} is ready</a> `) : ''}
     ${section('Habits', join(habits, h => h.html))}${section('Tasks', join(tasks, t => taskRow(t)))}${section('Targets', join(targets, t => targetRow(t, d, true)))}
+    ${section('Journal', journalRow(d))}
     ${habits.length || tasks.length || targets.length ? '' : `<p class="card">Nothing due${isToday ? ' today' : ' on this day'}.${next ? ` Your habits start on ${showDate(next)}.` : ''}</p>`}
     ${later.length ? `<details data-key="later"><summary>Later tasks (${later.length})</summary><div class="list">${join(later, t => taskRow(t))}</div></details>` : ''}`;
+}
+
+const journalRow = d => `<a class="row" href="#journal/${d}"><span class="grow">${esc(find('journal', d)?.text.split('\n')[0].slice(0, 90) || (localStorage.getItem(draftKey('journal:' + d)) ? 'Finish your draft' : 'Write your thoughts'))}<small>${showDate(d)}</small></span></a>`;
+
+function journalScreen(d) {
+  if (!d) {
+    const list = [...data.journal].sort((a, b) => b.date.localeCompare(a.date)).map(j => j.date);
+    return `<header><a class="btn" href="#today">‹ Today</a></header><h1>Journal</h1>
+      <div class="actions"><a class="btn main-btn" href="#journal/${today()}">Write about today</a></div>${list.length ? `<div class="list">${join(list, journalRow)}</div>` : '<p class="soft">Nothing written yet.</p>'}`;
+  }
+  if (!L.isDate(d) || d > today()) return missing;
+  const key = 'journal:' + d, draft = JSON.parse(localStorage.getItem(draftKey(key)) || 'null');
+  return `<header><a class="btn" href="#today">‹ Today</a><a class="btn" href="#journal">All entries</a></header><h1>Journal</h1>
+    <form data-journal="${d}" data-draft="${key}"><label><span>${showDate(d)}</span><textarea class="tall" name="text">${esc(draft?.text ?? find('journal', d)?.text)}</textarea></label>
+    <button class="main-btn">Save</button></form>`;
 }
 
 let area = '';
@@ -200,7 +216,7 @@ function reviewScreen(type, from) {
       ${list('Changed', g.changes)}
       ${g.habits.some(h => h.done || h.missed) || g.targets.some(t => t.added || t.behind > 0) || g.done.length || g.missed.length || g.notes || g.changes.length ? '' : '<p class="soft">Nothing logged yet.</p>'}</section>`) || '<p class="card">Nothing recorded for this period.</p>'}
     ${frozen(saved) ? `<p class="soft">Figures as of ${showDate(saved.date)}.</p><button data-act="refigure" data-id="${id}">Update figures</button>` : ''}
-    <form data-review="${id}">${join(Object.entries(QUESTIONS), ([k, q]) => `<label><span>${q}</span><textarea name="${k}">${esc(answers[k])}</textarea></label>`)}
+    <form data-review="${id}" data-draft="${id}">${join(Object.entries(QUESTIONS), ([k, q]) => `<label><span>${q}</span><textarea name="${k}">${esc(answers[k])}</textarea></label>`)}
     <button class="main-btn">${saved ? 'Save changes' : 'Save review'}</button></form>`;
 }
 
@@ -221,7 +237,7 @@ function render() {
   const [page = 'today', a, b] = location.hash.slice(1).split('/');
   const focus = document.activeElement?.dataset ?? {}, open = [...main.querySelectorAll('details[open]')].map(x => x.dataset.key);
   $('nav').hidden = !settings();
-  main.innerHTML = !settings() ? welcome : ({ goals: goalsScreen, goal: () => goalScreen(a), target: () => targetScreen(a), review: () => (a ? reviewScreen(a, b) : reviewList()), settings: settingsScreen }[page] ?? todayScreen)();
+  main.innerHTML = !settings() ? welcome : ({ goals: goalsScreen, goal: () => goalScreen(a), target: () => targetScreen(a), journal: () => journalScreen(a), review: () => (a ? reviewScreen(a, b) : reviewList()), settings: settingsScreen }[page] ?? todayScreen)();
   for (const x of main.querySelectorAll('details')) x.open = open.includes(x.dataset.key);
   const tab = { goal: 'goals', target: 'goals', goals: 'goals', review: 'review', settings: '' }[page] ?? 'today';
   for (const l of document.querySelectorAll('nav a')) l.hash === '#' + tab ? l.setAttribute('aria-current', 'page') : l.removeAttribute('aria-current');
@@ -472,10 +488,10 @@ document.addEventListener('change', ev => {
   if (['freq', 'start', 'end'].includes(el.name) && dialog.contains(el)) syncForm();
 });
 
-// Android may close the app mid-review, so answers are kept as they are typed.
+// Android may close the app while you write, so answers are kept as they are typed.
 document.addEventListener('input', ev => {
-  const f = ev.target.closest('form[data-review]');
-  if (f) localStorage.setItem(draftKey(f.dataset.review), JSON.stringify(Object.fromEntries(new FormData(f))));
+  const f = ev.target.closest('form[data-draft]');
+  if (f) localStorage.setItem(draftKey(f.dataset.draft), JSON.stringify(Object.fromEntries(new FormData(f))));
 });
 
 document.addEventListener('submit', async ev => {
@@ -491,6 +507,13 @@ document.addEventListener('submit', async ev => {
       catch (e) { error.textContent = e.message; }
     } else if ('hours' in el.dataset) {
       if (await save([put('settings', { ...settings(), hours: +el.hours.value })])) toast('Saved.');
+    } else if (el.dataset.journal) {
+      const date = el.dataset.journal, text = el.text.value.trim();
+      if (!text && find('journal', date) && !confirm('Delete this journal entry?')) return;
+      if (!await save([text ? put('journal', { id: date, date, text }) : { store: 'journal', del: date }])) return;
+      localStorage.removeItem(draftKey(el.dataset.draft));
+      location.hash = '#today';
+      toast(text ? 'Saved.' : 'Nothing written, so no entry was kept.');
     } else if (el.dataset.review) {
       const id = el.dataset.review, [type, from] = id.split(':'), to = L.period(type, from)[1], r = { type, from, to };
       const saved = find('reviews', id);

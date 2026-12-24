@@ -1,7 +1,7 @@
 import { checkRecord, localToday } from './logic.js';
 
-export const STORES = ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings'];
-const VERSION = 1;
+export const STORES = ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings', 'journal'];
+const VERSION = 2; // 2 added the journal; version 1 files still load
 const done = tx => new Promise((ok, fail) => {
   tx.oncomplete = () => ok();
   tx.onabort = tx.onerror = () => fail(tx.error ?? new Error('Storage failed'));
@@ -11,7 +11,7 @@ const result = req => new Promise((ok, fail) => { req.onsuccess = () => ok(req.r
 let opening;
 const open = () => opening ??= new Promise((ok, fail) => {
   const req = indexedDB.open('goal-tracker', VERSION);
-  req.onupgradeneeded = () => { for (const s of [...STORES, 'photos']) req.result.createObjectStore(s, { keyPath: 'id' }); };
+  req.onupgradeneeded = () => { for (const s of [...STORES, 'photos']) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s, { keyPath: 'id' }); };
   req.onsuccess = () => { req.result.onversionchange = () => { req.result.close(); opening = null; }; ok(req.result); };
   req.onerror = () => { opening = null; fail(req.error); };
 });
@@ -79,7 +79,7 @@ export async function readBackup(file) {
   try {
     for await (const l of lines(file)) {
       const o = JSON.parse(l);
-      if (!head) { if (o.app !== 'goal-tracker' || o.version !== VERSION) throw bad; head = o; continue; }
+      if (!head) { if (o.app !== 'goal-tracker' || !(o.version >= 1 && o.version <= VERSION)) throw bad; head = o; continue; }
       if (end !== undefined) throw bad;
       if ('end' in o) { end = o.end; continue; }
       const key = `${o.store}/${o.value?.id}`;

@@ -77,6 +77,13 @@ try {
     assert.equal(await page.getByLabel('What should carry forward?').inputValue(), 'More outreach'); await btn('Save review').click(); await btn('Not now').click(); await go('today');
     assert.equal(await page.getByText('Weekly review is ready').count(), 0); await go('review/week/2027-01-04'); await see('Figures as of');
   });
+  await step('writes, drafts and edits a journal entry', async () => {
+    await go('today'); await page.getByText('Write your thoughts').click(); await page.locator('textarea').fill('Tired <i>today</i>\nbut kept going'); await page.reload();
+    assert.equal(await page.locator('textarea').inputValue(), 'Tired <i>today</i>\nbut kept going'); await btn('Save').click(); await see('Tired <i>today</i>');
+    await btn('Previous day').click(); await page.getByText('Write your thoughts').click(); await see('9 Jan'); await page.locator('textarea').fill('Yesterday'); await btn('Save').click(); await see('Yesterday');
+    await go('journal'); await see('Tired'); await see('Yesterday'); await page.getByText('Yesterday').click(); await page.locator('textarea').fill(''); await btn('Save').click(); await see('Write your thoughts');
+    await btn('Next day').click(); await see('Tired');
+  });
   let file;
   await step('backs up and restores identical data and photos', async () => {
     await go('settings'); const [d] = await Promise.all([page.waitForEvent('download'), btn('Make a backup').click()]); file = await readFile(await d.path()); await page.getByText('Backup sent').waitFor();
@@ -103,10 +110,17 @@ try {
     await page.evaluate(() => navigator.serviceWorker.ready); await page.reload(); await context.setOffline(true); server.closeAllConnections(); await page.reload();
     const ticked = page.locator('[aria-label=Drill][aria-pressed=true]'); await btn('Drill').click(); await ticked.waitFor(); await page.reload(); await ticked.waitFor(); await context.setOffline(false);
   });
+  await step('keeps data from the first version and loads its files', async () => {
+    const c = await browser.newContext(), p = await c.newPage(); p.on('dialog', d => d.accept()); await p.goto(url + 'README.md');
+    await p.evaluate(() => new Promise(ok => { const r = indexedDB.open('goal-tracker', 1); r.onupgradeneeded = () => { for (const s of ['goals', 'habits', 'targets', 'tasks', 'entries', 'reviews', 'settings', 'photos']) r.result.createObjectStore(s, { keyPath: 'id' }); r.transaction.objectStore('settings').put({ id: 'main', firstDate: '2027-01-01', hours: 17, lastBackup: null }); }; r.onsuccess = () => { r.result.close(); ok(); }; }));
+    await p.goto(url + '#settings'); assert.equal(await p.locator('[name=hours]').inputValue(), '17');
+    const old = file.toString().trim().split('\n').filter(l => !l.includes('"store":"journal"')); old[0] = old[0].replace('"version":2', '"version":1'); old[old.length - 1] = JSON.stringify({ end: old.length - 2 });
+    await p.locator('#restore').setInputFiles({ name: 'v1.txt', mimeType: 'text/plain', buffer: Buffer.from(old.join('\n')) }); await p.getByText('Loaded 1 goals').waitFor(); await c.close();
+  });
   await step('fits narrow phones in light and dark', async () => {
     if (process.argv[2]) { await at('2027-01-04'); await go('settings'); await page.locator('#restore').setInputFiles(process.argv[2]); await page.getByText(/Loaded \d\d goals/).waitFor(); await page.locator('#toast').evaluate(e => { e.hidden = true; }); }
     const id = await page.evaluate(async () => (await (await import('./db.js')).load()).targets.map(t => [t.id, t.goalId])[0]);
-    for (const scheme of ['light', 'dark']) for (const [n, h] of [['today', 'today'], ['goals', 'goals'], ['goal', 'goal/' + id[1]], ['target', 'target/' + id[0]], ['review', 'review/week/2027-01-04'], ['settings', 'settings']]) {
+    for (const scheme of ['light', 'dark']) for (const [n, h] of [['today', 'today'], ['goals', 'goals'], ['goal', 'goal/' + id[1]], ['target', 'target/' + id[0]], ['review', 'review/week/2027-01-04'], ['settings', 'settings'], ['journal', 'journal/2027-01-04']]) {
       await page.emulateMedia({ colorScheme: scheme }); await go(h);
       await page.setViewportSize({ width: 320, height: 700 }); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${n} is too wide`);
       await page.setViewportSize({ width: 412, height: 839 }); await page.screenshot({ path: `${shots}${n}-${scheme}.png` });

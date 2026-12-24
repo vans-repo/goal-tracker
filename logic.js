@@ -121,6 +121,7 @@ const CHECKS = {
   reviews: v => REVIEW_TYPES.includes(v.type) && isDate(v.from) && isDate(v.to) && isDate(v.date)
     && !!v.answers && typeof v.answers === 'object' && Array.isArray(v.summary) && v.summary.every(g => text(g?.name) && ['habits', 'targets', 'done', 'missed', 'changes'].every(k => Array.isArray(g[k]))),
   settings: v => v.id === 'main' && isDate(v.firstDate) && Number.isFinite(v.hours) && optDate(v.lastBackup),
+  journal: v => isDate(v.date) && v.id === v.date && text(v.text),
   photos: v => typeof v.data === 'string' && /^image\/(jpeg|png|webp)$/.test(v.type),
 };
 export const checkRecord = (store, v) => Object.hasOwn(CHECKS, store) && !!v && text(v.id) && CHECKS[store](v);

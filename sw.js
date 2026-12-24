@@ -1,5 +1,5 @@
 // Change VERSION with every release, or phones keep the old files.
-const VERSION = 'goal-tracker-1';
+const VERSION = 'goal-tracker-2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'logic.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
