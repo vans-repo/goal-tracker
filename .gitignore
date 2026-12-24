@@ -1,0 +1,4 @@
+private/
+node_modules/
+tests/shots/
+*.backup.txt
