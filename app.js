@@ -310,14 +310,14 @@ let protectedStorage = null;
 const settingsScreen = () => `<header><a class="btn" href="#today">‹ Today</a></header><h1>Settings</h1>
   <h2>Backup</h2><div class="card"><p>${settings().lastBackup ? `Last backup made ${showDate(settings().lastBackup)}.` : 'No backup yet.'}</p>
   <p class="soft">The file goes to your Downloads. Copy it somewhere off this phone, such as Google Drive. It is not encrypted, so keep it private.</p>
-  <div class="actions"><button class="main-btn" data-act="backup">Make a backup</button><input id="restore" class="sr" type="file" data-act="restore"><label class="btn" for="restore">Restore a file</label></div>
+  <div class="actions"><button class="main-btn" data-act="backup">Make a backup</button><input id="restore" class="sr" type="file" data-act="restore"><label class="btn" for="restore">Restore a file</label><button data-act="paste">Paste a file's text</button></div>
   <p class="soft">${protectedStorage ? 'Chrome is protecting this app\'s storage.' : 'Chrome has not promised to keep this app\'s storage, so back up often.'}</p></div>
   <h2>Hours</h2><form class="card" data-hours><label><span>Hours available each week</span><input name="hours" type="number" min="0" max="168" step="any" required value="${settings().hours}"></label><button>Save hours</button></form>
   <h2>What matters most</h2><p class="soft">When you have taken on too much, goals serving the lower ones are suggested for easing off first. Protected goals never are.</p>
   <div class="list">${join(values(), (v, i) => `<div class="row"><span class="grow">${i + 1}. ${v}</span><button data-act="rank" data-id="${v}" data-by="-1" aria-label="Move ${v} up" ${i ? '' : 'disabled'}>↑</button><button data-act="rank" data-id="${v}" data-by="1" aria-label="Move ${v} down" ${i < values().length - 1 ? '' : 'disabled'}>↓</button></div>`)}</div>`;
 
 const welcome = `<h1>Your goals, offline</h1><p>Everything you add stays on this phone.</p>
-  <div class="card"><p>If you have a goals file or a backup, load it now.</p><div class="actions"><input id="restore" class="sr" type="file" data-act="restore"><label class="btn main-btn" for="restore">Load a file</label><button data-act="empty">Start empty</button></div></div>`;
+  <div class="card"><p>If you have a goals file or a backup, load it now.</p><div class="actions"><input id="restore" class="sr" type="file" data-act="restore"><label class="btn main-btn" for="restore">Load a file</label><button data-act="paste">Paste the text</button><button data-act="empty">Start empty</button></div></div>`;
 const missing = '<h1>Not found</h1><p>This has been deleted. <a href="#goals">See your goals</a></p>';
 
 function render() {
@@ -515,17 +515,27 @@ async function backup() {
 }
 
 async function restore(file) {
+  let parsed;
   try {
     toast('Checking the file…');
-    const parsed = await DB.readBackup(file);
-    if (settings() && !confirm(`Replace everything in the app with this file from ${showDate(parsed.date)}? It has ${parsed.data.goals.length} goals and ${parsed.data.entries.length} entries.`)) { toastEl.hidden = true; return; }
+    parsed = await DB.readBackup(file);
+    toastEl.hidden = true;
+    if (settings() && !confirm(`Replace everything in the app with this file from ${showDate(parsed.date)}? It has ${parsed.data.goals.length} goals and ${parsed.data.entries.length} entries.`)) return;
     await DB.restore(file, parsed);
     for (const k of Object.keys(localStorage)) if (k.startsWith(draftKey(''))) localStorage.removeItem(k);
     data = await DB.load();
+    if (dialog.open) dialog.close();
     location.hash = '#today'; render();
     toast(`Loaded ${data.goals.length} goals.`);
-  } catch (e) { console.error(e); toast(e.message.startsWith('This is not') ? e.message : 'The file could not be loaded. Your earlier data is still here.'); }
+  } catch (e) {
+    console.error(e);
+    toastEl.hidden = true;
+    pasteForm(parsed ? `Your phone could not save it (${e.name}). Your earlier data is still here.` : e.message);
+  }
 }
+const pasteForm = (error = '') => openDialog(error ? 'That did not load' : 'Paste your goals', `<form data-paste><p class="error" role="alert">${esc(error)}</p>
+  <label><span>Open the goals or backup file, copy all of its text and paste it here</span><textarea name="text" required autocomplete="off" spellcheck="false"></textarea></label>
+  <div class="actions"><button class="main-btn">Load</button><button type="button" data-act="close">Cancel</button></div></form>`);
 
 const logHabit = (h, fallback) => save([put('entries', { id: uid(), kind: 'habit', refId: h.id, goalId: h.goalId, date: day(), fallback, photos: [] })]);
 const statusPuts = (g, status) => [put('goals', { ...g, status, log: [...g.log, { date: today(), status }] })];
@@ -568,6 +578,7 @@ const actions = {
   },
   refigure: el => { const r = find('reviews', el.dataset.id); return save([put('reviews', { ...r, date: today(), summary: L.summarize(data, r.from, r.to, today()) })]); },
   backup,
+  paste: () => pasteForm(),
   empty: () => save([put('settings', { id: 'main', firstDate: today(), hours: 28, lastBackup: null })]),
 };
 let busy = false;
@@ -609,6 +620,8 @@ document.addEventListener('submit', async ev => {
       catch (e) { error.textContent = e.message; }
     } else if ('hours' in el.dataset) {
       if (await save([put('settings', { ...settings(), hours: +el.hours.value })])) toast('Saved.');
+    } else if ('paste' in el.dataset) {
+      await restore(new File([el.text.value.trim()], 'pasted.txt'));
     } else if (el.dataset.advice) {
       await confirmAdvice(el);
     } else if (el.dataset.journal) {

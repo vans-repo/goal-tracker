@@ -117,14 +117,20 @@ try {
   await step('rejects damaged files without changing anything', async () => {
     const before = await stored(), t = file.toString(), ls = t.trim().split('\n');
     for (const bad of [t.slice(0, t.length * 0.6), ls.filter((_, i) => i !== 1).join('\n'), ls.filter(l => !l.includes('"photos","value"')).join('\n'), t.replace('"Active"', '"Nope"'), 'hello', '']) {
-      await go('settings'); await page.locator('#restore').setInputFiles({ name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from(bad) }); await page.getByText('not a complete').waitFor(); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await go('settings'); await page.locator('#restore').setInputFiles({ name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from(bad) }); await page.getByText(bad ? 'not a complete' : 'file is empty').waitFor(); await btn('Cancel').click();
     }
     assert.equal(await stored(), before);
+  });
+  await step('loads pasted text, and says what is wrong with it', async () => {
+    const before = await stored(), t = file.toString();
+    await btn('Paste a file\'s text').click(); await page.locator('dialog textarea').fill(t.slice(0, 3000)); await btn('Load').click(); await page.getByText('The problem is at line').waitFor();
+    await page.locator('dialog textarea').fill('\n' + t.replaceAll('\n', '\r\n\n') + '\n\n'); await btn('Load').click(); await page.getByText('Loaded 1 goals').waitFor(); await page.locator('dialog').waitFor({ state: 'hidden' });
+    const after = JSON.parse(await stored()), was = JSON.parse(before); was.settings[0].lastBackup = null; assert.deepEqual(after, was);
   });
   await step('a failed save is shown and does not look saved', async () => {
     await go('today'); await page.evaluate(() => { window.realPut = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = () => { throw new Error('test failure'); }; });
     await btn('Drill').click(); await page.getByText('Not saved').waitFor(); assert.equal(await btn('Drill').getAttribute('aria-pressed'), 'false');
-    await page.evaluate(() => { IDBObjectStore.prototype.put = window.realPut; }); assert.ok(errors.splice(0).every(e => e.includes('test failure') || e.includes('not a complete')));
+    await page.evaluate(() => { IDBObjectStore.prototype.put = window.realPut; }); assert.ok(errors.splice(0).every(e => e.includes('test failure') || e.includes('not a complete') || e.includes('file is empty')));
   });
   await step('opens and saves offline', async () => {
     await page.evaluate(() => navigator.serviceWorker.ready); await page.reload(); await context.setOffline(true); server.closeAllConnections(); await page.reload();

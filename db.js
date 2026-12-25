@@ -73,25 +73,31 @@ async function* lines(file) {
 
 // Reads and checks the whole file without touching saved data. Throws if anything is wrong.
 export async function readBackup(file) {
-  const bad = new Error('This is not a complete goal tracker backup. Nothing was changed.');
+  if (!file.size) throw new Error('The file is empty. Download it again, or paste the text instead.');
   const data = Object.fromEntries(STORES.map(s => [s, []])), photos = new Set(), seen = new Set();
-  let head, end, count = 0;
+  let head, end, count = 0, n = 0;
+  const bad = () => new Error(`This is not a complete goal tracker file. The problem is at line ${n}. Nothing was changed.`);
   try {
     for await (const l of lines(file)) {
+      n++;
+      if (!l.trim()) continue;
       const o = JSON.parse(l);
-      if (!head) { if (o.app !== 'goal-tracker' || !(o.version >= 1 && o.version <= VERSION)) throw bad; head = o; continue; }
-      if (end !== undefined) throw bad;
+      if (!head) { if (o.app !== 'goal-tracker' || !(o.version >= 1 && o.version <= VERSION)) throw bad(); head = o; continue; }
+      if (end !== undefined) throw bad();
       if ('end' in o) { end = o.end; continue; }
       const key = `${o.store}/${o.value?.id}`;
-      if (!checkRecord(o.store, o.value) || seen.has(key)) throw bad;
+      if (!checkRecord(o.store, o.value) || seen.has(key)) throw bad();
       seen.add(key); count++;
       if (o.store === 'photos') { atob(o.value.data); photos.add(o.value.id); } else data[o.store].push(o.value);
     }
-  } catch { throw bad; }
+  } catch (e) {
+    if (e.name === 'NotReadableError' || e.name === 'NotFoundError') throw new Error('Chrome could not open that file. Save it to Downloads first, or paste the text instead.');
+    throw bad();
+  }
   const has = (store, id) => seen.has(`${store}/${id}`);
   const linked = [...data.habits, ...data.targets, ...data.tasks, ...data.entries, ...data.decisions].every(x => has('goals', x.goalId))
     && data.entries.every(e => (e.kind === 'note' || has(e.kind + 's', e.refId)) && e.photos.every(p => photos.has(p)));
-  if (!head || end !== count || !linked || data.settings.length !== 1) throw bad;
+  if (!head || end !== count || !linked || data.settings.length !== 1) throw bad();
   return { date: head.date, data, photos };
 }
 
@@ -99,6 +105,7 @@ export async function restore(file, { data, photos }) {
   const old = new Set(await photoIds()), added = [];
   try {
     if (photos.size) for await (const l of lines(file)) {
+      if (!l.trim()) continue;
       const o = JSON.parse(l);
       // Photos never change after saving, so an id already here is the same picture.
       if (o.store !== 'photos' || old.has(o.value.id)) continue;
