@@ -3,6 +3,7 @@ import * as DB from './db.js';
 import * as A from './advice.js';
 
 const $ = s => document.querySelector(s);
+const phone = window.Phone; // set only inside the Android app
 const main = $('#main'), dialog = $('#dialog'), toastEl = $('#toast');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const join = (list, fn) => list.map(fn).join('');
@@ -219,7 +220,7 @@ function askScreen(id) {
     <label><span>Your question</span><textarea name="question" placeholder="What should I change, and why?">${esc(ask.question)}</textarea></label>
     <label><span>Journal entries</span><select name="weeks">${join([[0, 'Leave them out'], [2, 'Include the last 2 weeks'], [4, 'Include the last 4 weeks']], ([v, l]) => `<option value="${v}" ${v === ask.weeks ? 'selected' : ''}>${l}</option>`)}</select></label>
     <label><span>Exactly what will be shared</span><textarea class="tall" name="preview" readonly></textarea></label>
-    <div class="actions">${navigator.share ? '<button type="button" class="main-btn" data-act="share">Share to Claude</button>' : ''}<button type="button" data-act="copy">Copy text</button></div></form>`;
+    <div class="actions">${phone || navigator.share ? '<button type="button" class="main-btn" data-act="share">Share to Claude</button>' : ''}<button type="button" data-act="copy">Copy text</button></div></form>`;
 }
 function syncAsk() {
   const f = main.querySelector('form[data-ask]');
@@ -306,12 +307,19 @@ function reviewScreen(type, from) {
     <button class="main-btn">${saved ? 'Save changes' : 'Save review'}</button></form>`;
 }
 
+function remindersHtml() {
+  const r = JSON.parse(phone.reminders());
+  return `<h2>Reminders</h2><div class="card">${r.allowed ? '' : '<p class="warn">Notifications are off for this app, so reminders cannot show.</p><div class="actions"><button class="main-btn" data-act="notifications">Turn them on</button></div>'}
+    ${join([['weekly', 'Weekly review, on Sundays'], ['daily', 'Daily check-in']], ([k, label]) => `<div data-kind="${k}"><label class="check"><input type="checkbox" data-act="reminder" ${r[k].on ? 'checked' : ''}><span>${label}</span></label><label><span>Time</span><input type="time" data-act="reminder" value="${r[k].time}"></label></div>`)}
+    <button data-act="testreminder">Send a test reminder</button></div>`;
+}
 let protectedStorage = null;
 const settingsScreen = () => `<header><a class="btn" href="#today">‹ Today</a></header><h1>Settings</h1>
   <h2>Backup</h2><div class="card"><p>${settings().lastBackup ? `Last backup made ${showDate(settings().lastBackup)}.` : 'No backup yet.'}</p>
-  <p class="soft">The file goes to your Downloads. Copy it somewhere off this phone, such as Google Drive. It is not encrypted, so keep it private.</p>
+  <p class="soft">${phone ? 'Choose a place off this phone, such as Google Drive.' : 'The file goes to your Downloads. Copy it somewhere off this phone, such as Google Drive.'} It is not encrypted, so keep it private.</p>
   <div class="actions"><button class="main-btn" data-act="backup">Make a backup</button><input id="restore" class="sr" type="file" data-act="restore"><label class="btn" for="restore">Restore a file</label><button data-act="paste">Paste a file's text</button></div>
-  <p class="soft">${protectedStorage ? 'Chrome is protecting this app\'s storage.' : 'Chrome has not promised to keep this app\'s storage, so back up often.'}</p></div>
+  <p class="soft">${phone ? 'Your goals live inside this app. Uninstalling it or clearing its storage deletes them.' : protectedStorage ? 'Chrome is protecting this app\'s storage.' : 'Chrome has not promised to keep this app\'s storage, so back up often.'}</p></div>
+  ${phone ? remindersHtml() : ''}
   <h2>Hours</h2><form class="card" data-hours><label><span>Hours available each week</span><input name="hours" type="number" min="0" max="168" step="any" required value="${settings().hours}"></label><button>Save hours</button></form>
   <h2>What matters most</h2><p class="soft">When you have taken on too much, goals serving the lower ones are suggested for easing off first. Protected goals never are.</p>
   <div class="list">${join(values(), (v, i) => `<div class="row"><span class="grow">${i + 1}. ${v}</span><button data-act="rank" data-id="${v}" data-by="-1" aria-label="Move ${v} up" ${i ? '' : 'disabled'}>↑</button><button data-act="rank" data-id="${v}" data-by="1" aria-label="Move ${v} down" ${i < values().length - 1 ? '' : 'disabled'}>↓</button></div>`)}</div>`;
@@ -507,12 +515,23 @@ const moved = (id, old, v) => (old && old.goalId !== v.goalId ? data.entries.fil
 async function backup() {
   toast('Making your backup…');
   try {
+    if (phone) {
+      const reader = (await DB.makeBackup()).stream().pipeThrough(new TextDecoderStream()).getReader();
+      for (let first = true, part; !(part = await reader.read()).done; first = false) if (!phone.addToBackup(part.value, first)) throw new Error('No space for the backup');
+      return phone.saveBackup(`goals-${today()}.backup.txt`); // backupDone hears how it went
+    }
     const url = URL.createObjectURL(await DB.makeBackup()), a = document.createElement('a');
     a.href = url; a.download = `goals-${today()}.backup.txt`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     if (await save([put('settings', { ...settings(), lastBackup: today() })])) toast('Backup sent to Downloads. Copy it off this phone.');
   } catch (e) { console.error(e); toast('The backup could not be made. Free some space and try again.'); }
 }
+
+window.backupDone = async state => {
+  if (state === 'saved') { if (await save([put('settings', { ...settings(), lastBackup: today() })])) toast('Backup saved.'); }
+  else toast(state === 'failed' ? 'That did not work. Try again, or choose another place.' : 'Backup cancelled.');
+};
+window.phoneBack = () => { const open = dialog.open; if (open) dialog.close(); return open; };
 
 async function restore(file) {
   let parsed;
@@ -561,10 +580,12 @@ const actions = {
   activate: el => { const g = find('goals', el.dataset.id); return save([...statusPuts(g, 'Active'), decide(g.id, { choice: 'Make it active', changes: [`Status: ${g.status} to Active`], reason: 'Every condition was met.' })]); },
   rank: el => { const v = [...values()], i = v.indexOf(el.dataset.id); v.splice(i + +el.dataset.by, 0, ...v.splice(i, 1)); return save([put('settings', { ...settings(), values: v })]); },
   async share() {
+    if (phone) return phone.share(main.querySelector('[name=preview]').value);
     try { await navigator.share({ text: main.querySelector('[name=preview]').value }); } catch (e) { if (e.name !== 'AbortError') toast('Sharing did not work. Use Copy text instead.'); }
   },
   async copy() {
     const box = main.querySelector('[name=preview]');
+    if (phone) { phone.copy(box.value); return toast('Copied. Paste it into Claude.'); }
     try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into Claude.'); } catch { box.focus(); box.select(); toast('Press and hold the selected text to copy it.'); }
   },
   log: () => (data.goals.length ? openDialog('Log something', `<div class="list"><button class="row" data-act="logtarget" ${data.targets.length ? '' : 'disabled'}>Progress on a target<small>A number, or money with a receipt</small></button>
@@ -579,6 +600,8 @@ const actions = {
   refigure: el => { const r = find('reviews', el.dataset.id); return save([put('reviews', { ...r, date: today(), summary: L.summarize(data, r.from, r.to, today()) })]); },
   backup,
   paste: () => pasteForm(),
+  testreminder: () => { phone.testReminder(); toast('Look for it in your notifications.'); },
+  notifications: () => phone.notificationSettings(),
   empty: () => save([put('settings', { id: 'main', firstDate: today(), hours: 28, lastBackup: null })]),
 };
 let busy = false;
@@ -591,6 +614,10 @@ document.addEventListener('click', async ev => {
 
 document.addEventListener('change', ev => {
   const el = ev.target, act = el.dataset.act;
+  if (act === 'reminder') {
+    const box = el.closest('[data-kind]'), [on, time] = box.querySelectorAll('input');
+    if (time.value && phone.setReminder(box.dataset.kind, on.checked, time.value)) toast('Reminder saved.'); else render();
+  }
   if (act === 'area') { area = el.value; render(); }
   if (act === 'restore' && el.files[0]) { restore(el.files[0]); el.value = ''; }
   if (act === 'trigger') {
@@ -666,4 +693,4 @@ try {
   console.error(e);
   main.innerHTML = '<h1>Your data could not be opened</h1><p>Close the app and open it again. If this keeps happening, do not clear Chrome\'s data, because your goals are stored there.</p>';
 }
-navigator.serviceWorker?.register('sw.js').catch(console.error);
+if (!phone) navigator.serviceWorker?.register('sw.js').catch(console.error);

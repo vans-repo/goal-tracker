@@ -60,7 +60,7 @@ try {
     const png = Buffer.from(await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 2400; c.height = 3000; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 2400, 3000); x.fillStyle = '#000'; x.font = '200px sans-serif'; x.fillText('RECEIPT 5,000', 300, 900); return c.toDataURL().split(',')[1]; }), 'base64');
     await btn('Add to Savings').click(); await page.getByLabel('Amount').fill('5000'); await page.locator('[name=files]').setInputFiles({ name: 'r.png', mimeType: 'image/png', buffer: png }); await submit(); await saved();
     await see('₦5,000'); await page.getByText('Savings').click(); await page.locator('main img[data-photo][src]').waitFor(); await btn('Open photo').click();
-    assert.equal(await page.locator('img.big').evaluate(async i => { await i.decode(); return i.naturalHeight; }), 1600); await btn('Close').click();
+    assert.equal(await page.locator('img.big[src]').evaluate(async i => { await i.decode(); return i.naturalHeight; }), 1600); await btn('Close').click();
     await btn('Add progress').click(); await page.getByLabel('Amount').fill('1'); await page.locator('[name=files]').setInputFiles({ name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('nope') }); await submit();
     await page.getByText('could not be read as a photo').waitFor(); await btn('Cancel').click();
   });
@@ -142,6 +142,18 @@ try {
     await p.goto(url + '#settings'); assert.equal(await p.locator('[name=hours]').inputValue(), '17');
     const old = file.toString().trim().split('\n').filter(l => !/"store":"(journal|decisions)"/.test(l)); old[0] = old[0].replace('"version":3', '"version":1'); old[old.length - 1] = JSON.stringify({ end: old.length - 2 });
     await p.locator('#restore').setInputFiles({ name: 'v1.txt', mimeType: 'text/plain', buffer: Buffer.from(old.join('\n')) }); await p.getByText('Loaded 1 goals').waitFor(); await c.close();
+  });
+  await step('works with the Android shell', async () => {
+    const c = await browser.newContext({ serviceWorkers: 'block' }), p = await c.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('dialog', d => d.accept()); await p.clock.setFixedTime(new Date('2027-01-10T10:00:00'));
+    await p.addInitScript(() => { const s = { allowed: false, weekly: { on: true, time: '19:00' }, daily: { on: false, time: '20:00' } }, log = window.calls = { text: '' };
+      window.Phone = { reminders: () => JSON.stringify(s), setReminder: (k, on, time) => { s[k] = { on, time }; return true; }, addToBackup: (t, first) => { log.text = first ? t : log.text + t; return true; }, saveBackup: n => { log.name = n; }, share: t => { log.shared = t; }, copy: t => { log.copied = t; }, testReminder: () => { log.test = true; }, notificationSettings: () => { log.settings = true; } }; });
+    await p.goto(url); await p.locator('#restore').setInputFiles({ name: 'b.txt', mimeType: 'text/plain', buffer: file }); await p.getByText('Loaded 1 goals').waitFor();
+    await p.goto(url + '#settings'); await p.getByText('Notifications are off').waitFor(); const daily = p.locator('[data-kind=daily]'); await daily.getByRole('checkbox').check(); await daily.locator('[type=time]').fill('21:15'); await p.reload(); 
+    assert.equal(await p.locator('[data-kind=weekly] [type=time]').inputValue(), '19:00'); await p.getByRole('button', { name: 'Make a backup' }).click(); await p.waitForFunction(() => window.calls.name);
+    const got = await p.evaluate(() => window.calls); assert.match(got.name, /^goals-2027-01-10/); assert.equal(got.text.trim().split('\n').length, file.toString().trim().split('\n').length); assert.ok(got.text.includes('₦'));
+    await p.getByText('No backup yet').waitFor(); await p.evaluate(() => window.backupDone('cancelled')); await p.getByText('Backup cancelled').waitFor(); await p.evaluate(() => window.backupDone('saved')); await p.getByText('Last backup made').waitFor();
+    await p.goto(url + '#ask'); await p.getByRole('button', { name: 'Share to Claude' }).click(); assert.match(await p.evaluate(() => window.calls.shared), /want your advice/);
+    await p.getByRole('button', { name: '+ Log' }).click(); assert.equal(await p.evaluate(() => window.phoneBack()), true); assert.equal(await p.evaluate(() => window.phoneBack()), false); await c.close();
   });
   await step('fits narrow phones in light and dark', async () => {
     if (process.argv[2]) { await at('2027-01-04'); await go('settings'); await page.locator('#restore').setInputFiles(process.argv[2]); await page.getByText(/Loaded \d\d goals/).waitFor(); await page.locator('#toast').evaluate(e => { e.hidden = true; }); }

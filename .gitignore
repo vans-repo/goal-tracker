@@ -2,3 +2,6 @@ private/
 node_modules/
 tests/shots/
 *.backup.txt
+goals.apk.idsig
+*.keystore
+goals.apk
