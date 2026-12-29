@@ -10,8 +10,10 @@ import android.app.NotificationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.webkit.*;
+import android.widget.TextView;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +25,7 @@ public class MainActivity extends Activity {
     static final String HOME = "https://goals.app.invalid/";
     static final Map<String, String> TYPES = Map.of("html", "text/html", "js", "text/javascript", "css", "text/css", "png", "image/png");
     static final int PICK = 1, SAVE = 2;
+    static long stopped; // when the page last stopped, so that it does not restart forever
     WebView web;
     ValueCallback<Uri[]> picking;
 
@@ -39,7 +42,13 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return serve(r.getUrl()); }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !r.getUrl().toString().startsWith(HOME); }
             // Phones with little memory may stop the page. Start it again instead of crashing.
-            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                long now = SystemClock.elapsedRealtime();
+                boolean again = stopped > 0 && now - stopped < 60000;
+                stopped = now;
+                if (again) showStopped(); else recreate();
+                return true;
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -58,6 +67,16 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 0);
     }
 
+    void showStopped() {
+        TextView note = new TextView(this);
+        note.setPadding(60, 120, 60, 60);
+        note.setTextSize(18);
+        note.setText("Goals keeps stopping on this phone. Nothing has been deleted.\n\nUpdate \"Android System WebView\" and Chrome in the Play Store, restart the phone, then open Goals again.");
+        setContentView(note);
+        web.destroy();
+        web = null;
+    }
+
     WebResourceResponse serve(Uri uri) {
         String path = uri.getPath() == null || uri.getPath().length() < 2 ? "index.html" : uri.getPath().substring(1);
         try {
@@ -68,7 +87,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    void js(String code) { web.evaluateJavascript(code, null); }
+    void js(String code) { if (web != null) web.evaluateJavascript(code, null); }
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
@@ -78,10 +97,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putString("url", web.getUrl());
+        if (web != null) out.putString("url", web.getUrl());
     }
 
     @Override public void onBackPressed() {
+        if (web == null) { finish(); return; }
         web.evaluateJavascript("!!(window.phoneBack && phoneBack())", handled -> {
             if ("true".equals(handled)) return;
             if (web.canGoBack()) web.goBack(); else finish();
